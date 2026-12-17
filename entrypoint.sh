@@ -21,7 +21,7 @@ if [ -z "$SECRET" ]; then
   echo "[WARN] Set PROXY_SECRET=$SECRET in Render Environment Variables so your link stays permanent across restarts."
 fi
 
-# Validate hex secret (32 hex chars standard, or 34 chars starting with dd)
+# Accept 32-char hex, 34-char dd+hex, or deterministically convert any custom passphrase into 32-char hex
 if [[ "$SECRET" =~ ^[0-9a-fA-F]{32}$ ]]; then
   MTPROXY_USER_SECRET="$(echo "$SECRET" | tr '[:upper:]' '[:lower:]')"
   TPROXY_SECRET="$MTPROXY_USER_SECRET"
@@ -29,14 +29,16 @@ elif [[ "$SECRET" =~ ^[dD][dD][0-9a-fA-F]{32}$ ]]; then
   TPROXY_SECRET="$(echo "$SECRET" | tr '[:upper:]' '[:lower:]')"
   MTPROXY_USER_SECRET="${TPROXY_SECRET:2}"
 else
-  echo "[ERROR] PROXY_SECRET must be 32 hex characters (0-9, a-f), or 34 chars starting with 'dd'."
-  exit 1
+  MTPROXY_USER_SECRET="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode("utf-8")).hexdigest()[:32])' "$SECRET")"
+  TPROXY_SECRET="$MTPROXY_USER_SECRET"
+  echo "[INFO] Converted custom PROXY_SECRET passphrase into 32-char hex secret: $TPROXY_SECRET"
 fi
 
 export PUBLIC_HOST_RESOLVED="$PUBLIC_HOST"
 export CARRIER_MODE
 
 mkdir -p /etc/tproxy-server /etc/caddy
+chmod 0700 /etc/tproxy-server
 
 python3 - "$TPROXY_SECRET" "$MTPROXY_USER_SECRET" <<'PY'
 import hashlib, json, os, sys
@@ -53,6 +55,7 @@ os.chmod("/etc/tproxy-server/token.key", 0o600)
 
 config_data = {
     "public_hostname": public_host,
+    "base_path": "",
     "listen": "127.0.0.1:8080",
     "admin_listen": "127.0.0.1:8081",
     "public_dir": "/srv/tproxy-site",
@@ -61,6 +64,7 @@ config_data = {
 }
 with open("/etc/tproxy-server/config.json", "w", encoding="utf-8") as f:
     json.dump(config_data, f, indent=2)
+os.chmod("/etc/tproxy-server/config.json", 0o600)
 
 profiles_data = {
     "profiles": [
@@ -74,10 +78,12 @@ profiles_data = {
 }
 with open("/etc/tproxy-server/profiles.json", "w", encoding="utf-8") as f:
     json.dump(profiles_data, f, indent=2)
+os.chmod("/etc/tproxy-server/profiles.json", 0o600)
 
 mtproxy_cfg = f'''PORT = 2398
 LISTEN_ADDR_IPV4 = "127.0.0.1"
 LISTEN_ADDR_IPV6 = ""
+TLS_DOMAIN = "www.cloudflare.com"
 USERS = {{
     "default": "{mtproxy_secret}",
 }}
@@ -172,5 +178,12 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 wait -n "$MT_PID" "$TP_PID" "$CADDY_PID"
-echo "[ERROR] One of the proxy processes exited unexpectedly."
+STATUS=$?
+if ! kill -0 "$MT_PID" 2>/dev/null; then
+  echo "[ERROR] mtprotoproxy exited with status $STATUS"
+elif ! kill -0 "$TP_PID" 2>/dev/null; then
+  echo "[ERROR] tproxy-server exited with status $STATUS"
+elif ! kill -0 "$CADDY_PID" 2>/dev/null; then
+  echo "[ERROR] caddy exited with status $STATUS"
+fi
 exit 1
