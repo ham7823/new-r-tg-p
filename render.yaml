@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: telegram-web-proxy
+    runtime: docker
+    plan: free
+    healthCheckPath: /
+    envVars:
+      - key: PROXY_SECRET
+        sync: false
+      - key: CARRIER_MODE
+        value: websocket
+      - key: PING_INTERVAL_MINUTES
+        value: "13"
