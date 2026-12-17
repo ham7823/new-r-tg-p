@@ -10,7 +10,7 @@ RUN git clone --depth 1 https://github.com/telegramdesktop/tproxy-server.git . \
 
 FROM caddy:2-alpine AS caddy-bin
 
-FROM python:3.12-slim
+FROM python:3.10-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
